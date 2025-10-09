@@ -22,6 +22,7 @@ local ignored_items = {
   [30319] = true, -- Nether Spikes
   [30320] = true, -- Bundle of Nether Spikes
   [160000] = true, -- очки доблести
+  [170617] = true, -- очки справедливости
 }
 
 local in_combat = false
@@ -142,3 +143,4 @@ end
 function mod:OnDisable()
   LLN.UnregisterAllCallbacks(self)
 end
+
