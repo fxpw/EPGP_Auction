@@ -14,7 +14,7 @@ local function RecurringTicker(self, elapsed)
   local vars = EPGP.db.profile
   local now = GetTime()
   if now > vars.next_award and GS:IsCurrentState() then
-    EPGP:IncMassEPBy(vars.next_award_reason, vars.next_award_amount)
+    EPGP:IncMassEPBy(vars.next_award_reason, vars.next_award_amount, true)
     vars.next_award =
       vars.next_award + vars.recurring_ep_period_mins * 60
   end

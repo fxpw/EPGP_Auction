@@ -811,11 +811,206 @@ function EPGP:GetMain(name)
   return main_data[name] or name
 end
 
-function EPGP:IncMassEPBy(reason, amount)
+local WEEKLY_RESET_WDAY = 4 -- Sunday=1, Wednesday=4
+local WEEKLY_RESET_HOUR = 23
+local WEEKLY_RESET_MIN = 59
+local SECONDS_IN_WEEK = 7 * 24 * 60 * 60
+
+local BOSS_REASON_ALIASES = {
+  -- Hyjal
+  ["хлад"] = "Лютый Хлад",
+  ["лютый хлад"] = "Лютый Хлад",
+  ["анетерон"] = "Анетерон",
+  ["анатолий"] = "Анетерон",
+  ["толян"] = "Анетерон",
+  ["казрогал"] = "Каз'рогал",
+  ["каз'рогал"] = "Каз'рогал",
+  ["каз"] = "Каз'рогал",
+  ["азгалор"] = "Азгалор",
+  ["азга"] = "Азгалор",
+  ["архимонд"] = "Архимонд",
+  ["архи"] = "Архимонд",
+  ["демон"] = "Архимонд",
+  ["зорт"] = "Зорт",
+
+  -- Black Temple
+  ["наджентус"] = "Верховный полководец Надж'ентус",
+  ["креветка"] = "Верховный полководец Надж'ентус",
+  ["верховный полководец надж'ентус"] = "Верховный полководец Надж'ентус",
+  ["супремус"] = "Супремус",
+  ["спермус"] = "Супремус",
+  ["мелкий"] = "Супремус",
+  ["акама"] = "Тень Акамы",
+  ["тень акамы"] = "Тень Акамы",
+  ["голова"] = "Воплощение гнева",
+  ["башка"] = "Воплощение гнева",
+  ["бошки"] = "Воплощение гнева",
+  ["воплощение гнева"] = "Воплощение гнева",
+  ["орк"] = "Гуртогг Кипящая Кровь",
+  ["гуртогг"] = "Гуртогг Кипящая Кровь",
+  ["гуртогг кипящая кровь"] = "Гуртогг Кипящая Кровь",
+  ["терон"] = "Терон Кровожад",
+  ["терон кровожад"] = "Терон Кровожад",
+}
+
+local function TrimSpaces(s)
+  return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local RU_LOWERCASE = {
+  ["А"] = "а",
+  ["Б"] = "б",
+  ["В"] = "в",
+  ["Г"] = "г",
+  ["Д"] = "д",
+  ["Е"] = "е",
+  ["Ё"] = "ё",
+  ["Ж"] = "ж",
+  ["З"] = "з",
+  ["И"] = "и",
+  ["Й"] = "й",
+  ["К"] = "к",
+  ["Л"] = "л",
+  ["М"] = "м",
+  ["Н"] = "н",
+  ["О"] = "о",
+  ["П"] = "п",
+  ["Р"] = "р",
+  ["С"] = "с",
+  ["Т"] = "т",
+  ["У"] = "у",
+  ["Ф"] = "ф",
+  ["Х"] = "х",
+  ["Ц"] = "ц",
+  ["Ч"] = "ч",
+  ["Ш"] = "ш",
+  ["Щ"] = "щ",
+  ["Ъ"] = "ъ",
+  ["Ы"] = "ы",
+  ["Ь"] = "ь",
+  ["Э"] = "э",
+  ["Ю"] = "ю",
+  ["Я"] = "я",
+}
+
+local function LowerReason(s)
+  s = string.lower(s)
+  for upper, lower in pairs(RU_LOWERCASE) do
+    s = s:gsub(upper, lower)
+  end
+  return s
+end
+
+local function NormalizeReason(reason)
+  if type(reason) ~= "string" then
+    return ""
+  end
+
+  local normalized = LowerReason(TrimSpaces(reason))
+  normalized = normalized:gsub("%s+", " ")
+
+  local standby_suffix = " - " .. LowerReason(L["Standby"] or "Standby")
+  if normalized:sub(-#standby_suffix) == standby_suffix then
+    normalized = TrimSpaces(normalized:sub(1, #normalized - #standby_suffix))
+  end
+
+  normalized = normalized:gsub("%s*%(attempt%)%s*$", "")
+  normalized = normalized:gsub("%s+", " ")
+  return TrimSpaces(normalized)
+end
+
+local function WeeklyWindowStart(now)
+  now = now or time()
+  local dt = date("*t", now)
+  if not dt then
+    return now
+  end
+
+  local day_start = now - (dt.hour * 3600 + dt.min * 60 + dt.sec)
+  local days_since_reset = (dt.wday - WEEKLY_RESET_WDAY + 7) % 7
+  local reset_ts = day_start - (days_since_reset * 24 * 60 * 60) +
+                   (WEEKLY_RESET_HOUR * 3600) + (WEEKLY_RESET_MIN * 60)
+
+  if now < reset_ts then
+    reset_ts = reset_ts - SECONDS_IN_WEEK
+  end
+
+  return reset_ts
+end
+
+function EPGP:GetWeeklyLimitedReason(reason)
+  local normalized = NormalizeReason(reason)
+  if normalized == "" then
+    return nil, nil
+  end
+
+  local boss = BOSS_REASON_ALIASES[normalized]
+  if boss then
+    return "boss", boss
+  end
+
+  if normalized == "приход" then
+    return "weekly_reason", "Приход"
+  end
+
+  if normalized == "конец" then
+    return "weekly_reason", "Конец"
+  end
+
+  return nil, nil
+end
+
+function EPGP:HasEPInWeeklyWindow(main_name, reason_type, reason_key, since_ts)
+  local log_module = self:GetModule("log", true)
+  if not log_module or not log_module.db or not log_module.db.profile then
+    return false
+  end
+
+  local normalized_main_name = LowerReason(main_name or "")
+
+  local logs = log_module.db.profile.log
+  if type(logs) ~= "table" then
+    return false
+  end
+
+  for i = #logs, 1, -1 do
+    local record = logs[i]
+    local timestamp = record[1]
+
+    if type(timestamp) == "number" and timestamp < since_ts then
+      break
+    end
+
+    local kind = record[2]
+    local awarded_name = record[3]
+    local logged_reason = record[4]
+    local logged_amount = record[5]
+
+    if kind == "EP" and type(logged_amount) == "number" and logged_amount > 0 then
+      local log_main = self:GetMain(awarded_name)
+      if LowerReason(log_main or "") == normalized_main_name then
+        local logged_type, logged_key = self:GetWeeklyLimitedReason(logged_reason)
+        if logged_type == reason_type and logged_key == reason_key then
+          return true
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+function EPGP:IncMassEPBy(reason, amount, skip_weekly_limit)
   local awarded = {}
   local extras_awarded = {}
+  local weekly_skipped = {}
   local extras_amount = math.floor(global_config.extras_p * 0.01 * amount)
   local extras_reason = reason .. " - " .. L["Standby"]
+  local reason_type, reason_key
+  if not skip_weekly_limit then
+    reason_type, reason_key = self:GetWeeklyLimitedReason(reason)
+  end
+  local weekly_since_ts = WeeklyWindowStart()
 
   for i=1,EPGP:GetNumMembers() do
     local name = EPGP:GetMember(i)
@@ -829,15 +1024,34 @@ function EPGP:IncMassEPBy(reason, amount)
       local ep, gp, main = EPGP:GetEPGP(name)
       local main = main or name
       if ep and not awarded[main] and not extras_awarded[main] then
-        if EPGP:IsMemberInExtrasList(name) then
-          extras_awarded[EPGP:IncEPBy(name, extras_reason,
-                                      extras_amount, true)] = true
+        local blocked_by_weekly = reason_type and
+                                  EPGP:HasEPInWeeklyWindow(main, reason_type, reason_key, weekly_since_ts)
+
+        if blocked_by_weekly then
+          weekly_skipped[main] = true
         else
-          awarded[EPGP:IncEPBy(name, reason, amount, true)] = true
+          if EPGP:IsMemberInExtrasList(name) then
+            extras_awarded[EPGP:IncEPBy(name, extras_reason,
+                                        extras_amount, true)] = true
+          else
+            awarded[EPGP:IncEPBy(name, reason, amount, true)] = true
+          end
         end
       end
     end
   end
+
+  local skipped_count = 0
+  for _ in pairs(weekly_skipped) do
+    skipped_count = skipped_count + 1
+  end
+
+  if skipped_count > 0 then
+    EPGP:Print(string.format(
+      "Пропущено %d начислений EP (%s): недельное ограничение до сброса в среду 23:59",
+      skipped_count, reason_key or reason))
+  end
+
   if next(awarded) then
     if next(extras_awarded) then
       callbacks:Fire("MassEPAward", awarded, reason, amount,
